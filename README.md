@@ -55,6 +55,8 @@ Prefer SSO or an IAM role over long-lived access keys. Never paste keys into thi
 watchdog scan --region us-east-1 --output report.html
 ```
 
+Findings under $1.00/month are hidden from the table, but still counted in the total. Change the cutoff with `--min-cost 5`, or show everything with `--min-cost 0`.
+
 Open `report.html` in your browser. The total monthly waste is at the top. Below it, each finding is listed from most expensive to least, with a "How to fix" column.
 
 If you see `Error: no AWS credentials found`, repeat step 2.

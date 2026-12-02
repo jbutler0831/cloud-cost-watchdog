@@ -17,7 +17,11 @@ def main(argv=None):
     scan = sub.add_parser("scan", help="Scan one region and write an HTML report.")
     scan.add_argument("--region", default="us-east-1", help="AWS region to scan (default: us-east-1)")
     scan.add_argument("--output", default="report.html", help="Where to write the report (default: report.html)")
+    scan.add_argument("--min-cost", type=float, default=1.00, metavar="DOLLARS",
+                      help="Hide findings under this $/month from the table (default: 1.00)")
     args = parser.parse_args(argv)
+    if args.min_cost < 0:
+        parser.error("--min-cost must be 0 or more")
 
     try:
         account = make_client(args.region, "sts").get_caller_identity()["Account"]
@@ -32,7 +36,7 @@ def main(argv=None):
         return 2
 
     now = datetime.now(timezone.utc)
-    Path(args.output).write_text(render(findings, args.region, account, now), encoding="utf-8")
+    Path(args.output).write_text(render(findings, args.region, account, now, args.min_cost), encoding="utf-8")
     total = sum(f.monthly_cost for f in findings)
     print(f"{len(findings)} finding(s), estimated ${total:,.2f}/month wasted. Report: {args.output}")
     return 0

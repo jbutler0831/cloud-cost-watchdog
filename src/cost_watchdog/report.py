@@ -33,9 +33,12 @@ def _money(x):
     return f"${x:,.2f}"
 
 
-def render(findings, region, account_id, generated_at):
+def render(findings, region, account_id, generated_at, min_cost=0.0):
+    """Rows under min_cost are hidden from the table but still counted in the total."""
     findings = sorted(findings, key=lambda f: f.monthly_cost, reverse=True)
-    if findings:
+    shown = [f for f in findings if f.monthly_cost >= min_cost]
+    hidden = len(findings) - len(shown)
+    if shown:
         rows = "\n".join(
             ROW.substitute(
                 kind=escape(f.kind),
@@ -44,14 +47,19 @@ def render(findings, region, account_id, generated_at):
                 detail=escape(f.detail),
                 fix=escape(f.fix),
             )
-            for f in findings
+            for f in shown
         )
         body = (
             "<table>\n<thead><tr><th>Type</th><th>Resource</th><th>$/month</th>"
             "<th>Details</th><th>How to fix</th></tr></thead>\n<tbody>\n" + rows + "\n</tbody>\n</table>"
         )
-    else:
+    elif not findings:
         body = "<p>No waste found. 🎉</p>"
+    else:
+        body = ""
+    if hidden:
+        noun = "finding" if hidden == 1 else "findings"
+        body += f'\n<p class="muted">{hidden} small {noun} under {escape(_money(min_cost))} hidden</p>'
     total = sum(f.monthly_cost for f in findings)
     return PAGE.substitute(
         total=escape(_money(total)),

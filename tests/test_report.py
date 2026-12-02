@@ -30,3 +30,29 @@ def test_empty_state():
     assert "No waste found" in html
     assert "$0.00" in html
     assert "$0.00/year" in html
+
+
+def test_min_cost_hides_small_rows_but_keeps_total():
+    findings = [f(10.00, "big"), f(0.80, "tiny-a"), f(0.16, "tiny-b"), f(0.00, "tiny-c")]
+    html = render(findings, "us-east-1", "123", NOW, min_cost=1.00)
+    assert "big" in html
+    assert "tiny-a" not in html and "tiny-b" not in html and "tiny-c" not in html
+    assert "3 small findings under $1.00 hidden" in html
+    assert "$10.96" in html  # total still counts hidden findings
+
+
+def test_min_cost_singular_and_boundary():
+    html = render([f(1.00, "edge"), f(0.50, "tiny")], "us-east-1", "123", NOW, min_cost=1.00)
+    assert "edge" in html  # exactly min_cost is shown
+    assert "1 small finding under $1.00 hidden" in html
+
+
+def test_all_findings_hidden_is_not_no_waste():
+    html = render([f(0.10, "tiny")], "us-east-1", "123", NOW, min_cost=1.00)
+    assert "No waste found" not in html
+    assert "<table>" not in html
+    assert "1 small finding under $1.00 hidden" in html
+
+
+def test_no_hidden_line_when_nothing_hidden():
+    assert "hidden" not in render([f(5.00)], "us-east-1", "123", NOW, min_cost=1.00)
