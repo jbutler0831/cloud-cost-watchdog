@@ -3,6 +3,10 @@
 Finds wasted money in your AWS account and writes a one-page HTML report.
 It only **reads** your account. It never changes or deletes anything.
 
+![Example report: $74.00/month of estimated waste, findings sorted by cost with a fix for each](docs/report-demo.png)
+
+*Example report from a fake demo account (see "Try it without an AWS account" below).*
+
 It looks for:
 
 | Waste | Why it costs money |
