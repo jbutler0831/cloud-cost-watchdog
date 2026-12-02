@@ -40,7 +40,7 @@ pip install -e .
 3. Name it `CloudCostWatchdogReadOnly` and save it.
 4. Attach the policy to the user or role that will run the scan.
 
-The policy allows only 12 read actions (`Describe*` plus `cloudwatch:GetMetricStatistics`). The tool also blocks any non-read AWS call in code, so it is protected twice.
+The policy allows only 13 read actions (`Describe*` plus `cloudwatch:GetMetricStatistics`). The tool also blocks any non-read AWS call in code, so it is protected twice.
 
 Then log in on your computer. Use one of these:
 
@@ -48,6 +48,14 @@ Then log in on your computer. Use one of these:
 - `aws configure` (asks for an access key).
 
 Prefer SSO or an IAM role over long-lived access keys. Never paste keys into this tool: it has no option for that on purpose.
+
+Check the access before scanning:
+
+```bash
+watchdog check-access
+```
+
+It prints PASS or FAIL for each permission. It exits with code `1` if any permission is missing.
 
 ## 3. Run a scan
 
@@ -61,6 +69,59 @@ Open `report.html` in your browser. The total monthly waste is at the top. Below
 
 If you see `Error: no AWS credentials found`, repeat step 2.
 If you see `AccessDenied` or `UnauthorizedOperation`, the policy is not attached to the user you are logged in as.
+
+### All options
+
+| Option | What it does |
+|---|---|
+| `--region us-east-1` | Region to scan (default `us-east-1`). |
+| `--all-regions` | Scan every region enabled for the account. The report adds a Region column and per-region totals. |
+| `--output report.html` | Where to write the report. |
+| `--min-cost 1` | Hide findings under this $/month from the table (default `1.00`). They are still counted in the total. |
+| `--customer "Acme Ltd"` | Customer name in the report header. |
+| `--prepared-by "Your Name"` | Your name in the report header. |
+| `--role-arn ...` `--external-id ...` | Scan a customer's account through their role (see below). |
+
+If a check cannot run (for example, a missing permission, AWS throttling, or a region that is not enabled), the scan carries on. The report then shows a **Skipped** section and a "total may be incomplete" warning.
+
+To make a PDF, open the report in Chrome, press Print, and choose **Save as PDF**. Table rows are never split across pages.
+
+## Auditing a customer's account
+
+The customer creates a read-only role that trusts your AWS account. You never get their passwords or access keys.
+
+### What you do (auditor)
+
+1. Make a new external ID for each customer, and keep it with that customer's details:
+   ```bash
+   python -c "import secrets; print(secrets.token_hex(16))"
+   ```
+2. Send the customer your 12-digit AWS account ID, the external ID, and the two files `iam/readonly-policy.json` and `iam/customer-trust-policy.json`.
+3. Your own IAM user or role needs permission to assume their role:
+   ```json
+   {"Effect": "Allow", "Action": "sts:AssumeRole", "Resource": "arn:aws:iam::*:role/CloudCostWatchdogAudit"}
+   ```
+
+### What the customer does
+
+1. Open `iam/customer-trust-policy.json`. Replace `<AUDITOR_ACCOUNT_ID>` with the auditor's account ID, and `<EXTERNAL_ID>` with the external ID they sent.
+2. In the AWS Console, go to **IAM**, then **Roles**, then **Create role**, then **Custom trust policy**. Paste the edited file.
+3. On the permissions step, create a policy from `iam/readonly-policy.json` and attach it.
+4. Name the role `CloudCostWatchdogAudit`. Send the auditor the role ARN, for example `arn:aws:iam::123456789012:role/CloudCostWatchdogAudit`.
+5. When the audit is finished, delete the role. Access ends immediately.
+
+The role can only read. Every call shows up in the customer's CloudTrail with the session name `cloud-cost-watchdog`.
+
+### Run the audit
+
+```bash
+watchdog check-access --role-arn arn:aws:iam::123456789012:role/CloudCostWatchdogAudit --external-id <id>
+watchdog scan --all-regions \
+  --role-arn arn:aws:iam::123456789012:role/CloudCostWatchdogAudit --external-id <id> \
+  --customer "Acme Ltd" --prepared-by "Your Name" --output acme-report.html
+```
+
+The role session lasts 1 hour. Very large accounts may need the role's maximum session duration raised.
 
 ## 4. Run it every week
 
@@ -82,7 +143,7 @@ Add a cron job (Mac or Linux). Run `crontab -e` and add this line. It scans ever
 
 ## Keep the report private
 
-The report contains your AWS account ID and resource IDs. Treat it as internal: do not post it publicly.
+The report contains your AWS account ID and resource IDs. Treat it as internal: do not post it publicly. Send customer reports privately, and never commit them to git.
 
 ## Try it without an AWS account (developers)
 

@@ -87,7 +87,9 @@ def test_run_all_sorted_by_cost_descending(ec2):
     ec2.create_volume(AvailabilityZone="us-east-1a", Size=500)
     ec2.allocate_address(Domain="vpc")
 
-    costs = [f.monthly_cost for f in checks.run_all(make_clients("us-east-1"))]
+    findings, skipped = checks.run_all(make_clients("us-east-1"))
+    costs = [f.monthly_cost for f in findings]
+    assert skipped == []
 
     assert costs == sorted(costs, reverse=True)
     assert len(costs) == 3
@@ -207,7 +209,8 @@ def test_logs_without_retention():
 
 
 def test_full_scan_finds_every_kind(full_account):
-    findings = checks.run_all(make_clients("us-east-1"), now=datetime.now(timezone.utc) + timedelta(days=100))
+    findings, skipped = checks.run_all(make_clients("us-east-1"), now=datetime.now(timezone.utc) + timedelta(days=100))
+    assert skipped == []
     assert {f.kind for f in findings} >= {
         "Stopped EC2 instance", "Unattached EBS volume", "Old EBS snapshot", "Unused Elastic IP",
         "gp2 volume could be gp3", "Load balancer with no healthy targets", "Idle NAT gateway",

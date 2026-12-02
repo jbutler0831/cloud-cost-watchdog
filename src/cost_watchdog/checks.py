@@ -1,8 +1,12 @@
 """Waste checks. Each check takes an EC2 client and returns a list of Findings."""
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from botocore.exceptions import ClientError, EndpointConnectionError
+
 from . import pricing
+from .aws import ACCESS_DENIED_CODES, REGION_DOWN_CODES, THROTTLE_CODES, ReadOnlyViolation, make_clients
 
 SNAPSHOT_MAX_AGE = timedelta(days=90)
 LOOKBACK = timedelta(days=7)  # metric window for NAT and RDS checks
@@ -17,6 +21,13 @@ class Finding:
     monthly_cost: float
     detail: str
     fix: str
+
+
+@dataclass(frozen=True)
+class Skipped:
+    region: str
+    check: str
+    reason: str
 
 
 def _pages(client, operation, key, **kwargs):
@@ -246,17 +257,68 @@ def logs_without_retention(logs):
     ]
 
 
+CHECKS = [
+    ("Stopped EC2 instances", lambda c, now: stopped_instances(c["ec2"])),
+    ("Unattached EBS volumes", lambda c, now: unattached_volumes(c["ec2"])),
+    ("Old EBS snapshots", lambda c, now: old_snapshots(c["ec2"], now)),
+    ("Unused Elastic IPs", lambda c, now: unused_eips(c["ec2"])),
+    ("gp2 to gp3", lambda c, now: gp2_to_gp3(c["ec2"])),
+    ("Idle load balancers", lambda c, now: idle_load_balancers(c["elbv2"])),
+    ("Idle NAT gateways", lambda c, now: idle_nat_gateways(c["ec2"], c["cloudwatch"], now)),
+    ("Idle RDS databases", lambda c, now: idle_rds(c["rds"], c["cloudwatch"], now)),
+    ("Log group retention", lambda c, now: logs_without_retention(c["logs"])),
+]
+
+
+class _RegionDown(Exception):
+    pass
+
+
+def _skip_reason(exc):
+    """Reason text for a failed check. Raises _RegionDown when the whole region is unusable."""
+    if isinstance(exc, EndpointConnectionError):
+        raise _RegionDown("Region unreachable.")
+    if isinstance(exc, ClientError):
+        error = exc.response.get("Error", {})
+        code, message = error.get("Code", ""), error.get("Message", "")
+        if code in REGION_DOWN_CODES:
+            raise _RegionDown(f"Region not enabled or credentials not valid there ({code}).")
+        if code in ACCESS_DENIED_CODES:
+            return f"Missing permission: {message or code}"
+        if code in THROTTLE_CODES:
+            return "AWS throttled the request; re-run later."
+        return f"AWS error {code}: {message}"
+    print(f"warning: unexpected error: {exc!r}", file=sys.stderr)
+    return f"Unexpected error ({type(exc).__name__})."
+
+
 def run_all(clients, now=None):
-    ec2, cw = clients["ec2"], clients["cloudwatch"]
-    findings = (
-        stopped_instances(ec2)
-        + unattached_volumes(ec2)
-        + old_snapshots(ec2, now)
-        + unused_eips(ec2)
-        + gp2_to_gp3(ec2)
-        + idle_load_balancers(clients["elbv2"])
-        + idle_nat_gateways(ec2, cw, now)
-        + idle_rds(clients["rds"], cw, now)
-        + logs_without_retention(clients["logs"])
-    )
-    return sorted(findings, key=lambda f: f.monthly_cost, reverse=True)
+    """Run every check independently. Returns (findings, skipped); one failure never stops the rest."""
+    region = clients["ec2"].meta.region_name
+    findings, skipped = [], []
+    for name, check in CHECKS:
+        try:
+            findings += check(clients, now)
+        except ReadOnlyViolation:
+            raise  # a safety bug must stop the scan, never be skipped
+        except Exception as exc:
+            try:
+                skipped.append(Skipped(region, name, _skip_reason(exc)))
+            except _RegionDown as down:
+                return [], [Skipped(region, "All checks", str(down))]
+    return sorted(findings, key=lambda f: f.monthly_cost, reverse=True), skipped
+
+
+def list_regions(ec2):
+    """Regions enabled for this account."""
+    enabled = {"opt-in-not-required", "opted-in"}
+    return sorted(r["RegionName"] for r in ec2.describe_regions()["Regions"] if r.get("OptInStatus") in enabled)
+
+
+def scan(regions, session=None, now=None):
+    findings, skipped = [], []
+    for region in regions:
+        f, s = run_all(make_clients(region, session), now)
+        findings += f
+        skipped += s
+    return sorted(findings, key=lambda f: f.monthly_cost, reverse=True), skipped

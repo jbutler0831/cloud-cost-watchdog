@@ -56,3 +56,49 @@ def test_all_findings_hidden_is_not_no_waste():
 
 def test_no_hidden_line_when_nothing_hidden():
     assert "hidden" not in render([f(5.00)], "us-east-1", "123", NOW, min_cost=1.00)
+
+
+from cost_watchdog.checks import Skipped
+
+
+def test_branded_header_is_escaped():
+    html = render([f(5.0)], "us-east-1", "123", NOW, customer="<b>Evil</b> & Co", prepared_by="A <i>B</i>")
+    assert "AWS cost audit: &lt;b&gt;Evil&lt;/b&gt; &amp; Co" in html
+    assert "Prepared by <strong>A &lt;i&gt;B&lt;/i&gt;</strong> &middot; 01 December 2026" in html
+    assert "<b>Evil" not in html
+
+
+def test_unbranded_header_default():
+    html = render([f(5.0)], "us-east-1", "123", NOW)
+    assert "<h1>Cloud Cost Watchdog report</h1>" in html
+    assert "Prepared by" not in html
+
+
+def test_print_css_keeps_rows_whole_and_repeats_header():
+    html = render([f(5.0)], "us-east-1", "123", NOW)
+    assert "@media print" in html
+    assert "tr{break-inside:avoid" in html
+    assert "thead{display:table-header-group}" in html
+    assert "@page{margin:12mm}" in html
+
+
+def test_skipped_section_and_banner():
+    skipped = [Skipped("us-east-1", "Idle RDS databases", "Missing permission: <rds:DescribeDBInstances>")]
+    html = render([f(5.0)], "us-east-1", "123", NOW, skipped=skipped)
+    assert "Total may be incomplete: 1 check(s) skipped" in html
+    assert "<h2>Skipped</h2>" in html
+    assert "Missing permission: &lt;rds:DescribeDBInstances&gt;" in html
+
+
+def test_no_skipped_section_when_complete():
+    html = render([f(5.0)], "us-east-1", "123", NOW)
+    assert "Skipped" not in html and "incomplete" not in html
+
+
+def test_single_region_has_no_region_column():
+    html = render([f(5.0)], ["us-east-1"], "123", NOW)
+    assert "<th>Region</th>" not in html and "By region" not in html
+
+
+def test_footer_shows_version():
+    assert "Cloud Cost Watchdog 1.2.0" in render([], "us-east-1", "123", NOW)

@@ -42,3 +42,49 @@ def test_negative_min_cost_rejected(capsys):
         main(["scan", "--min-cost", "-1"])
     assert exc.value.code == 2
     assert "--min-cost must be 0 or more" in capsys.readouterr().err
+
+
+ROLE = "arn:aws:iam::111122223333:role/CloudCostWatchdogAudit"
+
+
+def test_scan_via_assumed_role(tmp_path, capsys):
+    import boto3
+    boto3.setup_default_session()
+    calls = []
+    boto3.DEFAULT_SESSION.events.register("provide-client-params.sts.AssumeRole", lambda params, **kw: calls.append(dict(params)))
+    out = tmp_path / "r.html"
+
+    code = main(["scan", "--role-arn", ROLE, "--external-id", "acme-7f3a", "--output", str(out)])
+
+    assert code == 0, capsys.readouterr().err
+    assert calls == [{"RoleArn": ROLE, "RoleSessionName": "cloud-cost-watchdog", "ExternalId": "acme-7f3a", "DurationSeconds": 3600}]
+    assert "Account 111122223333" in out.read_text()  # identity comes from the assumed role
+
+
+def test_check_access_via_assumed_role(capsys):
+    assert main(["check-access", "--role-arn", ROLE, "--external-id", "acme-7f3a"]) == 0
+
+
+def test_role_arn_needs_external_id(capsys):
+    import pytest
+    with pytest.raises(SystemExit) as exc:
+        main(["scan", "--role-arn", ROLE])
+    assert exc.value.code == 2
+    assert "--external-id is required" in capsys.readouterr().err
+
+
+def test_bad_role_arn_rejected_before_any_call(capsys):
+    import pytest
+    with pytest.raises(SystemExit) as exc:
+        main(["scan", "--role-arn", "arn:aws:iam::123:user/bob", "--external-id", "x"])
+    assert exc.value.code == 2
+    assert "--role-arn must look like" in capsys.readouterr().err
+
+
+def test_branded_scan(ec2, tmp_path):
+    out = tmp_path / "r.html"
+    assert main(["scan", "--customer", "Demo Co", "--prepared-by", "Jor-EL", "--output", str(out)]) == 0
+    html = out.read_text()
+    assert "<title>AWS cost audit: Demo Co</title>" in html
+    assert "<h1>AWS cost audit: Demo Co</h1>" in html
+    assert "Prepared by <strong>Jor-EL</strong>" in html
