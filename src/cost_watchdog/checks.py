@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 from . import pricing
 
 SNAPSHOT_MAX_AGE = timedelta(days=90)
+LOOKBACK = timedelta(days=7)  # metric window for NAT and RDS checks
+NAT_IDLE_BYTES = 1e9  # under 1 GB in the window counts as idle
 
 
 @dataclass(frozen=True)
@@ -113,11 +115,148 @@ def unused_eips(client):
     return findings
 
 
-def run_all(client, now=None):
+def gp2_to_gp3(client):
+    region = client.meta.region_name
+    stopped = {i["InstanceId"] for i in _instances(client, "stopped")}
+    filters = [{"Name": "volume-type", "Values": ["gp2"]}, {"Name": "status", "Values": ["in-use"]}]
+    findings = []
+    for v in _pages(client, "describe_volumes", "Volumes", Filters=filters):
+        # Volumes on stopped instances are covered by stopped_instances (delete, not migrate).
+        if any(a.get("InstanceId") in stopped for a in v.get("Attachments", [])):
+            continue
+        saving = pricing.gp3_savings(v["Size"])
+        if saving <= 0:
+            continue
+        findings.append(Finding(
+            kind="gp2 volume could be gp3",
+            resource_id=v["VolumeId"],
+            region=region,
+            monthly_cost=saving,
+            detail=f"{v['Size']} GB gp2 volume. Saving already pays for gp3 IOPS/throughput to match gp2.",
+            fix="Change the volume type to gp3 (no downtime).",
+        ))
+    return findings
+
+
+def idle_load_balancers(elbv2):
+    region = elbv2.meta.region_name
+    findings = []
+    for lb in _pages(elbv2, "describe_load_balancers", "LoadBalancers"):
+        if lb.get("Type") not in ("application", "network"):
+            continue
+        try:
+            groups = list(_pages(elbv2, "describe_target_groups", "TargetGroups", LoadBalancerArn=lb["LoadBalancerArn"]))
+        except elbv2.exceptions.TargetGroupNotFoundException:  # some backends raise instead of returning []
+            groups = []
+        healthy = any(
+            t["TargetHealth"]["State"] == "healthy"
+            for g in groups
+            for t in elbv2.describe_target_health(TargetGroupArn=g["TargetGroupArn"])["TargetHealthDescriptions"]
+        )
+        if healthy:
+            continue
+        why = f"none of its {len(groups)} target group(s) has a healthy target" if groups else "it has no target groups"
+        findings.append(Finding(
+            kind="Load balancer with no healthy targets",
+            resource_id=lb["LoadBalancerName"],
+            region=region,
+            monthly_cost=pricing.lb_monthly(),
+            detail=f"{lb['Type'].title()} load balancer: {why}. Cost is base hours only (no LCU).",
+            fix="Delete the load balancer, or fix or attach its targets.",
+        ))
+    return findings
+
+
+def _metric_total(cloudwatch, namespace, metric, dimension, value, now, statistic):
+    points = cloudwatch.get_metric_statistics(
+        Namespace=namespace,
+        MetricName=metric,
+        Dimensions=[{"Name": dimension, "Value": value}],
+        StartTime=now - LOOKBACK,
+        EndTime=now,
+        Period=86400,
+        Statistics=[statistic],
+    )["Datapoints"]
+    values = [p[statistic] for p in points]
+    return (sum(values) if statistic == "Sum" else max(values)) if values else 0
+
+
+def idle_nat_gateways(ec2, cloudwatch, now=None):
+    region = ec2.meta.region_name
+    now = now or datetime.now(timezone.utc)
+    filters = [{"Name": "state", "Values": ["available"]}]
+    findings = []
+    for nat in _pages(ec2, "describe_nat_gateways", "NatGateways", Filter=filters):
+        nat_id = nat["NatGatewayId"]
+        total = sum(
+            _metric_total(cloudwatch, "AWS/NATGateway", m, "NatGatewayId", nat_id, now, "Sum")
+            for m in ("BytesOutToDestination", "BytesInFromDestination")
+        )
+        if total >= NAT_IDLE_BYTES:
+            continue
+        findings.append(Finding(
+            kind="Idle NAT gateway",
+            resource_id=nat_id,
+            region=region,
+            monthly_cost=pricing.nat_monthly(),
+            detail=f"Only {total / 1e6:,.1f} MB of traffic in the last {LOOKBACK.days} days.",
+            fix="Delete the NAT gateway if no private subnet needs internet access.",
+        ))
+    return findings
+
+
+def idle_rds(rds, cloudwatch, now=None):
+    region = rds.meta.region_name
+    now = now or datetime.now(timezone.utc)
+    findings = []
+    for db in _pages(rds, "describe_db_instances", "DBInstances"):
+        # A database younger than the window has no full metric history yet.
+        if db["DBInstanceStatus"] != "available" or db["InstanceCreateTime"] > now - LOOKBACK:
+            continue
+        db_id = db["DBInstanceIdentifier"]
+        if _metric_total(cloudwatch, "AWS/RDS", "DatabaseConnections", "DBInstanceIdentifier", db_id, now, "Maximum") > 0:
+            continue
+        instance = pricing.rds_instance_monthly(db["DBInstanceClass"], db.get("MultiAZ", False))
+        storage = pricing.rds_storage_monthly(db["AllocatedStorage"])
+        priced = "" if instance is not None else " Instance hours not priced for this class: storage only."
+        findings.append(Finding(
+            kind="Idle RDS database",
+            resource_id=db_id,
+            region=region,
+            monthly_cost=round((instance or 0) + storage, 2),
+            detail=f"{db['DBInstanceClass']} {db['Engine']}: zero connections in the last {LOOKBACK.days} days.{priced}",
+            fix="Take a final snapshot, then stop or delete the database.",
+        ))
+    return findings
+
+
+def logs_without_retention(logs):
+    region = logs.meta.region_name
+    return [
+        Finding(
+            kind="Log group with no retention",
+            resource_id=g["logGroupName"],
+            region=region,
+            monthly_cost=pricing.logs_monthly(g.get("storedBytes", 0)),
+            detail=f"Keeps logs forever ({g.get('storedBytes', 0) / 1e6:,.1f} MB stored). Cost is an upper bound: all current storage.",
+            fix="Set a retention period (for example 30 days).",
+        )
+        for g in _pages(logs, "describe_log_groups", "logGroups")
+        if "retentionInDays" not in g
+    ]
+
+
+def run_all(clients, now=None):
+    ec2, cw = clients["ec2"], clients["cloudwatch"]
     findings = (
-        stopped_instances(client)
-        + unattached_volumes(client)
-        + old_snapshots(client, now)
-        + unused_eips(client)
+        stopped_instances(ec2)
+        + unattached_volumes(ec2)
+        + old_snapshots(ec2, now)
+        + unused_eips(ec2)
+        + gp2_to_gp3(ec2)
+        + idle_load_balancers(clients["elbv2"])
+        + idle_nat_gateways(ec2, cw, now)
+        + idle_rds(clients["rds"], cw, now)
+        + logs_without_retention(clients["logs"])
     )
     return sorted(findings, key=lambda f: f.monthly_cost, reverse=True)

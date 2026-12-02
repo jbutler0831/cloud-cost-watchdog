@@ -18,3 +18,11 @@ def make_client(region, service="ec2"):
     client = boto3.client(service, region_name=region)
     client.meta.events.register(f"before-call.{client.meta.service_model.service_id.hyphenize()}", _guard)
     return client
+
+
+SERVICES = ("ec2", "elbv2", "rds", "cloudwatch", "logs")
+
+
+def make_clients(region):
+    """One guarded client per service the checks use."""
+    return {service: make_client(region, service) for service in SERVICES}

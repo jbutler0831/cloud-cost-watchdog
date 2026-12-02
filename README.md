@@ -15,6 +15,11 @@ It looks for:
 | Unattached EBS volumes | Disks nobody is using, still billed every month. |
 | EBS snapshots older than 90 days | Old backups that are often forgotten. |
 | Unused Elastic IPs | AWS charges for public IPs that are idle or attached to a stopped instance. |
+| gp2 volumes that could be gp3 | gp3 is about 20% cheaper. The saving shown already pays for gp3 speed that matches gp2. |
+| Load balancers with no healthy targets | You pay hourly for a load balancer that serves nothing. |
+| Idle NAT gateways | Less than 1 GB of traffic in 7 days, but billed every hour. |
+| Idle RDS databases | Zero connections in 7 days, but still billed for the instance and storage. |
+| Log groups with no retention | Logs are kept, and billed, forever. |
 
 ## 1. Install
 
@@ -35,7 +40,7 @@ pip install -e .
 3. Name it `CloudCostWatchdogReadOnly` and save it.
 4. Attach the policy to the user or role that will run the scan.
 
-The policy allows only 5 `Describe` actions. The tool also blocks any non-read AWS call in code, so it is protected twice.
+The policy allows only 12 read actions (`Describe*` plus `cloudwatch:GetMetricStatistics`). The tool also blocks any non-read AWS call in code, so it is protected twice.
 
 Then log in on your computer. Use one of these:
 
@@ -68,6 +73,10 @@ Add a cron job (Mac or Linux). Run `crontab -e` and add this line. It scans ever
 - All costs are **estimates** from us-east-1 list prices. Other regions differ by a few percent.
 - Snapshot costs are an **upper bound**. AWS stores snapshots incrementally, so the real cost is often lower.
 - Snapshots used by your own AMIs are skipped, because AWS will not let you delete them.
+- NAT gateway and RDS checks look at the last 7 days of CloudWatch metrics. Databases younger than 7 days are skipped.
+- Load balancer cost is the base hourly price only. Usage (LCU) charges are not included.
+- RDS prices cover common MySQL/Postgres instance classes. Other classes show storage cost only.
+- Log group cost is all data stored now. The real saving depends on the retention you choose.
 
 ## Keep the report private
 

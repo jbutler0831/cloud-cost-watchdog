@@ -6,7 +6,7 @@ from pathlib import Path
 
 from botocore.exceptions import ClientError, NoCredentialsError, PartialCredentialsError
 
-from .aws import make_client
+from .aws import make_client, make_clients
 from .checks import run_all
 from .report import render
 
@@ -21,7 +21,7 @@ def main(argv=None):
 
     try:
         account = make_client(args.region, "sts").get_caller_identity()["Account"]
-        findings = run_all(make_client(args.region))
+        findings = run_all(make_clients(args.region))
     except (NoCredentialsError, PartialCredentialsError):
         print("Error: no AWS credentials found. Run `aws configure` (or `aws sso login`) and try again.", file=sys.stderr)
         return 2
